@@ -150,3 +150,60 @@ test('saved-job ingress rejects credentials and parameterized run state redacts 
     fs.rmSync(root, {recursive: true, force: true});
   }
 });
+
+test('late successful executor response cannot turn a user-cancelled execution into success', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cancel-race-')); t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const repo = repository(root), executor = new FixtureExecutor(), s = setup(root, repo, executor), created = s.engine.runNow('review','operator');
+  executor.beforeReturn = () => { const pending = s.engine.cancel(created.id, 'operator'); assert.equal(pending.status, 'CANCELLING'); };
+  const result = await s.engine.execute(created.id);
+  assert.equal(result.status, 'DISCONNECTED');
+  assert.equal(result.recovery?.state, 'CANCELLING');
+  assert.equal(result.activeExecution?.state, 'UNKNOWN');
+  assert.equal(s.baselines.get('review', result.repository!.identity, 'main'), undefined);
+  assert.deepEqual(executor.verification, []);
+});
+
+test('cancellation during remote reconciliation blocks late completion until cleanup is confirmed', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-reconcile-race-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const repo=repository(root);
+  let finish!: (value: import('./parameterized-job-types.js').ReviewExecutionReconciliation)=>void;
+  const executor: RepositoryReviewExecutor = {
+    execute: async () => fixtureResponse(),
+    reconcile: async () => new Promise(resolve => {finish=resolve;}),
+    cancel: async (_run, execution) => ({executionId:execution.id,state:'CANCELLED',cleanupConfirmed:true,observedAt:'2026-09-01T00:01:00Z'})
+  };
+  const s=setup(root,repo,executor), interrupted=interruptedExecution(s,repo);
+  const disconnected=s.runs.get(interrupted.run.id)!;disconnected.status='DISCONNECTED';s.runs.update(disconnected);
+  const inflight=s.engine.reconcile(interrupted.run.id);
+  assert.equal(s.runs.get(interrupted.run.id)?.status,'RECONNECTING');
+  s.engine.cancel(interrupted.run.id,'operator');
+  finish({executionId:interrupted.identity.id,state:'COMPLETED',continuityProven:true,observedAt:'2026-09-01T00:00:30Z',response:fixtureResponse()});
+  const stale=await inflight;
+  assert.equal(stale.status,'CANCELLING');
+  assert.equal(stale.immutable,false);
+  const cancelled=await s.engine.reconcile(interrupted.run.id);
+  assert.equal(cancelled.status,'CANCELLED');
+  assert.equal(cancelled.immutable,true);
+});
+
+test('overlapping allowed jobs have independent cancellation ownership', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-concurrent-cancel-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const repo=repository(root);
+  const pending=new Map<string,(response:ReviewExecutionResponse)=>void>();
+  let ready!:()=>void;const bothReady=new Promise<void>(resolve=>{ready=resolve;});
+  const executor: RepositoryReviewExecutor={
+    execute: request => new Promise(resolve=>{pending.set(request.run.id,resolve);if(pending.size===2)ready();})
+  };
+  const s=setup(root,repo,executor);
+  s.saved.update('review',s.job.revision,{concurrency:'allow'});
+  const one=s.engine.runNow('review','operator','one'),two=s.engine.runNow('review','operator','two');
+  const first=s.engine.execute(one.id),second=s.engine.execute(two.id);
+  await bothReady;
+  s.engine.cancel(one.id,'operator');
+  pending.get(two.id)!(fixtureResponse());
+  pending.get(one.id)!(fixtureResponse());
+  const [cancelled,completed]=await Promise.all([first,second]);
+  assert.equal(cancelled.status,'DISCONNECTED');
+  assert.equal(cancelled.recovery?.state,'CANCELLING');
+  assert.equal(completed.status,'SUCCEEDED_WITH_FINDINGS');
+});

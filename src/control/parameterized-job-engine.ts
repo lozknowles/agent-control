@@ -8,6 +8,7 @@ import {buildRepositoryContext, LocalRepositoryResolver, ReviewBaselineStore, va
 import type {JobBudgetPolicy, ParameterizedExecutionIdentity, ParameterizedJobRun, ParameterizedRunStatus, RepositoryReviewExecutor, ReviewExecutionResponse, SavedJob} from './parameterized-job-types.js';
 import {boundedRecoveryDelay, classifyExecutionFailure, recoveryDeadlineAllows} from './execution-recovery.js';
 import {ExecutionTranscriptRuntime} from './execution-transcript.js';
+import {mayAcceptLiveCompletion, mayAcceptReconciledCompletion} from './recovery-boundary.js';
 import type {TokenAwareBatonRuntime} from './token-aware-baton-routing.js';
 import type {WorkParcelStore} from './work-parcels.js';
 import type {GovernedRequestOrigin} from './request-origin.js';
@@ -74,17 +75,18 @@ export class ParameterizedJobEngine {
 
   async executeNext() {
     const queued = this.runs.list().filter(run => run.status === 'QUEUED').sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
-    for (const run of queued) { const saved = run.savedJobId ? this.savedJobs.get(run.savedJobId) : undefined; if (saved?.concurrency !== 'allow' && this.active.has(saved?.id ?? '')) continue; await this.execute(run.id); return this.runs.get(run.id); }
+    for (const run of queued) { const saved = run.savedJobId ? this.savedJobs.get(run.savedJobId) : undefined; if (saved?.concurrency !== 'allow' && saved && this.hasActiveSavedJob(saved.id)) continue; await this.execute(run.id); return this.runs.get(run.id); }
     return undefined;
   }
 
   async execute(runId: string) {
     let run = this.mustRun(runId); if (run.status !== 'QUEUED') throw new ParameterizedJobError('job_run_not_queued', run.id);
     const saved = run.savedJobId ? this.savedJobs.get(run.savedJobId) : undefined, activeKey = saved?.id ?? run.id;
-    if (this.active.has(activeKey) && saved?.concurrency !== 'allow') throw new ParameterizedJobError('saved_job_overlap_forbidden', activeKey);
-    const controller = new AbortController(); this.active.set(activeKey, controller);
+    if (saved?.concurrency !== 'allow' && saved && this.hasActiveSavedJob(saved.id)) throw new ParameterizedJobError('saved_job_overlap_forbidden', activeKey);
+    const controller = new AbortController(); this.active.set(run.id, controller);
     const budgets = mergeBudgets(run.definition.budgets, saved?.budgets), deadlineAt = new Date(this.clock().getTime() + budgets.timeoutMinutes * 60_000).toISOString(), timer = setTimeout(() => controller.abort('job_timeout'), budgets.timeoutMinutes * 60_000); timer.unref();
     try {
+      if (controller.signal.aborted) throw new Error('job_cancelled_before_resolution');
       run = this.transition(run, 'RESOLVING'); run.startedAt = this.clock().toISOString(); this.runs.update(run);
       const nodeId = String(run.resolvedParameters.node), repositoryPath = String(run.resolvedParameters.repository), requestedRef = String(run.resolvedParameters.ref ?? 'main');
       if (!await this.options.nodeHealthy(nodeId)) throw new ParameterizedJobError('execution_node_unavailable', nodeId);
@@ -100,10 +102,12 @@ export class ParameterizedJobEngine {
         : this.models.route({model: saved?.routing?.model, modelRole, accountProfile: saved?.routing?.accountProfile, nodeId, workloadNodeId: nodeId, requiredCapabilities: ['repository-review'], allowFallback: saved?.routing?.allowFallback ?? run.definition.routing.allowFallback, purpose: saved?.routing?.purpose});
       run.modelRoute = route; if (!sealedRoute && route.fallback) run.fallbackHistory.push({at: this.clock().toISOString(), reason: route.fallbackReason ?? 'primary unavailable', selectedModel: route.modelId});
       const context = buildRepositoryContext(repository, saved?.contextProfile ?? 'STANDARD', budgets.maximumInputTokens); run.context = context.summary;
+      if (controller.signal.aborted) throw new Error('job_cancelled_before_execution');
       run = this.transition(run, 'RUNNING'); this.runs.update(run);
       let response: ReviewExecutionResponse;
       for (let attempt = 0; ; attempt++) {
         try {
+          if (controller.signal.aborted) throw new Error('job_cancelled_before_dispatch');
           run.executionSequence = (run.executionSequence ?? 0) + 1;
           const execution = this.executionIdentity(run, route, run.executionSequence);
           run.activeExecution = execution; this.syncExecution(run, execution); run.recovery = {state: 'NONE', reason: 'execution_active', since: execution.startedAt, observedAt: execution.observedAt, deadlineAt, remainingRetryBudget: Math.max(0, budgets.maximumRetries - attempt)};
@@ -116,7 +120,11 @@ export class ParameterizedJobEngine {
             current.workParcelIds = [...new Set([...current.workParcelIds, parcelId])];
             this.runs.update(current);
           }, run: executionRun, executionAttempt: run.executionSequence, executionId: execution.id, route, instruction: run.definition.template.instruction, contextChunks: context.chunks, maximumOutputTokens: budgets.maximumOutputTokens, maximumCost: budgets.maxCost, signal: controller.signal});
-          run = this.mustRun(run.id); this.updateExecution(run, 'COMPLETED'); this.runs.update(run);
+          run = this.mustRun(run.id);
+          // A delayed successful response is not proof that a cancelled execution
+          // was cleaned up. Reconcile by its sealed execution identity instead.
+          if (!mayAcceptLiveCompletion(run.status, controller.signal.aborted)) throw new Error('cancelled_execution_requires_cleanup_confirmation');
+          this.updateExecution(run, 'COMPLETED'); this.runs.update(run);
           break;
         } catch (error) {
           const partial = error as Error & {workParcelIds?: string[]; evidence?: string[]; providerResponseIds?: string[]; usage?: ParameterizedJobRun['usage']}, parcelIds = partial.workParcelIds ?? [];
@@ -137,24 +145,27 @@ export class ParameterizedJobEngine {
           run = this.mustRun(run.id); run = this.transition(run, 'RUNNING'); run.recovery = {state: 'RECONNECTING', reason: 'same_route_retry_started', since: this.clock().toISOString(), observedAt: this.clock().toISOString(), deadlineAt, remainingRetryBudget: Math.max(0, budgets.maximumRetries - attempt - 1)}; this.runs.update(run);
         }
       }
+      if (!mayAcceptLiveCompletion(this.mustRun(run.id).status, controller.signal.aborted)) throw new Error('cancelled_execution_requires_cleanup_confirmation');
       return this.finalizeResponse(run, response, budgets, saved);
     } catch (error) {
       run = this.mustRun(runId); if (!terminal(run.status) && run.status !== 'AUTHENTICATION_BLOCKED') {
         const timeout = controller.signal.aborted && controller.signal.reason === 'job_timeout', cancelled = controller.signal.aborted && !timeout, at = this.clock().toISOString();
         if (controller.signal.aborted && run.activeExecution) {
           run.status = 'DISCONNECTED'; this.updateExecution(run, 'UNKNOWN'); run.recovery = {state: cancelled ? 'CANCELLING' : 'RECONCILIATION_REQUIRED', reason: cancelled ? 'cancellation_cleanup_unproven' : 'timeout_cleanup_unproven', since: at, observedAt: at, deadlineAt}; const failure = cancelled ? safeReason(controller.signal.reason) : 'job_timeout_budget_exceeded:execution_state_unproven'; if (!run.errors.includes(failure)) run.errors.push(failure); run.transitions.push({status: run.status, at, detail: run.recovery.reason});
+        } else if (cancelled) {
+          run.status = 'CANCELLED'; run.completedAt = at; run.transitions.push({status: run.status, at, detail: 'cancelled_before_execution'}); run.recovery = {state: 'NONE', reason: 'cancelled_before_execution', since: at, observedAt: at}; run.immutable = true;
         } else {
           run.status = 'FAILED'; run.completedAt = at; run.errors.push(error instanceof Error ? safeReason(error.message) : safeReason(error)); run.transitions.push({status: run.status, at, detail: run.errors.at(-1)}); run.recovery = {state: 'UNRECOVERABLE', reason: run.errors.at(-1)!, since: at, observedAt: at, deadlineAt}; run.immutable = true;
         }
         this.runs.update(run);
       }
       return this.runs.get(run.id)!;
-    } finally { clearTimeout(timer); this.active.delete(activeKey); }
+    } finally { clearTimeout(timer); this.active.delete(runId); }
   }
 
   cancel(runId: string, actor: string) {
     const run = this.mustRun(runId); if (terminal(run.status)) return run;
-    const reason = `cancelled_by:${safeReason(actor)}`, controller = this.active.get(run.savedJobId ?? run.id), at = this.clock().toISOString();
+    const reason = `cancelled_by:${safeReason(actor)}`, controller = this.active.get(runId), at = this.clock().toISOString();
     if (controller) { controller.abort(reason); run.status = 'CANCELLING'; run.transitions.push({status: run.status, at, detail: reason}); run.errors.push(reason); run.recovery = {state: 'CANCELLING', reason: 'termination_requested_cleanup_pending', since: at, observedAt: at}; this.runs.update(run); return this.mustRun(runId); }
     if (run.activeExecution && ['DISCONNECTED', 'RECONNECTING', 'CANCELLING'].includes(run.status)) { run.status = 'CANCELLING'; run.transitions.push({status: run.status, at, detail: reason}); if (!run.errors.includes(reason)) run.errors.push(reason); run.recovery = {state: 'CANCELLING', reason: 'authoritative_execution_cancellation_required', since: at, observedAt: at}; this.runs.update(run); return this.mustRun(runId); }
     run.status = 'CANCELLED'; run.completedAt = at; run.transitions.push({status: 'CANCELLED', at, detail: reason}); run.errors.push(reason); run.recovery = {state: 'NONE', reason: 'cancelled_before_execution', since: at, observedAt: at}; run.immutable = true; this.runs.update(run); return this.mustRun(runId);
@@ -183,6 +194,8 @@ export class ParameterizedJobEngine {
     if (!this.executor.reconcile) return run;
     run.status = 'RECONNECTING'; run.recovery = {state: 'RECONNECTING', reason: 'querying_authoritative_execution', since: at, observedAt: at, nextCheckAt: new Date(this.clock().getTime() + (this.options.recoveryPollSeconds ?? 5) * 1000).toISOString()}; run.transitions.push({status: run.status, at, detail: run.recovery.reason}); this.runs.update(run);
     const result = await this.executor.reconcile(structuredClone(run), execution); run = this.mustRun(runId);
+    // A cancellation arriving during remote reconciliation takes precedence.
+    if (!mayAcceptReconciledCompletion(run.status)) return run;
     if (result.executionId !== execution.id || !result.continuityProven) { run.status = 'DISCONNECTED'; run.recovery = {state: 'RECONCILIATION_REQUIRED', reason: result.executionId !== execution.id ? 'execution_identity_changed' : 'execution_continuity_unproven', since: at, observedAt: result.observedAt}; this.updateExecution(run, 'UNKNOWN', result.observedAt); run.transitions.push({status: run.status, at: result.observedAt, detail: run.recovery.reason}); this.runs.update(run); return this.mustRun(runId); }
     if (result.activeTurnId && result.activeTurnId !== run.activeExecution?.activeTurnId) { run.activeExecution!.activeTurnId = result.activeTurnId; run.transitions.push({status: 'RECONNECTING', at: result.observedAt, detail: 'authoritative_active_turn_changed'}); }
     if (result.state === 'RUNNING') { this.updateExecution(run, 'RECONNECTING', result.observedAt); run.recovery = {state: 'RECONNECTING', reason: 'original_execution_still_running', since: at, observedAt: result.observedAt, nextCheckAt: new Date(this.clock().getTime() + (this.options.recoveryPollSeconds ?? 5) * 1000).toISOString()}; this.runs.update(run); return this.mustRun(runId); }
@@ -247,6 +260,7 @@ export class ParameterizedJobEngine {
     if (JSON.stringify(identity(current)) !== JSON.stringify(identity(sealed))) throw new ParameterizedJobError('recovery_route_identity_changed', sealed.modelId);
     return {...sealed, accountLabel: current.accountLabel, accountPlan: current.accountPlan, accountPlanAuthority: current.accountPlanAuthority, accountQualification: current.accountQualification, accountAvailability: current.accountAvailability, qualificationVersion: current.qualificationVersion, nativeCapabilities: current.nativeCapabilities, emulatedCapabilities: current.emulatedCapabilities, considered: current.considered};
   }
+  private hasActiveSavedJob(savedJobId: string) { return [...this.active.keys()].some(id => this.runs.get(id)?.savedJobId === savedJobId); }
   private mustRun(id: string) { const run = this.runs.get(id); if (!run) throw new ParameterizedJobError('job_run_missing', id); return run; }
 }
 

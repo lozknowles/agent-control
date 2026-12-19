@@ -1,28 +1,39 @@
-# Recovery boundary qualification — 19 December 2026
+# Agent Control recovery and telemetry qualification — 19 December 2026
 
-Status: **isolated candidate only; not integrated, not tested on a physical device, not deployed**.
+Status: **code candidate integrated into selected runtime paths; not merged, deployed or physically qualified**.
 
-## Added in this branch
+This work is independently implemented from behavioural requirements; no rebroad source has been copied or adapted.
 
-- `src/control/recovery-boundary.ts`: pure, provider-neutral lifecycle decisions separating planned handoff, checkpoint confirmation, reconnect and explicit cancellation.
-- `src/control/recovery-boundary.test.ts`: tests for cancellation precedence, stale generations, checkpoint mismatch, unauthorised resume, missing checkpoint and escalation thresholds.
+## Implemented on the review branch
 
-These files are independently authored from general behavioural requirements; no rebroad code has been copied or adapted.
+1. **Cancellation/result races**: `ParameterizedJobEngine` now consults the provider-neutral recovery boundary before accepting an executor success or reconciliation completion. A cancelled execution cannot become a successful review because its provider call resolves late. Identity-matched authoritative cleanup is still required before marking a launched run cancelled.
+2. **Independent concurrent job ownership**: running controllers are keyed by Run ID, rather than by Saved Job ID. `concurrency: allow` runs can cancel independently; a non-overlapping Saved Job still enforces one active run.
+3. **Process launch failures**: an absent PID releases temporary launcher resources, and a failed process-identity capture attempts termination through the *exact owned ChildProcess object*, without claiming the process tree was verified clean.
+4. **Dashboard SSE reconnect**: a clean stream EOF reconnects with bounded backoff; event IDs are replayed and deduplicated. The server sends a snapshot bearing its authoritative cursor, including after daemon restart, so a stale browser cursor can reset.
+5. **Telemetry freshness**: an older observation for the same thread cannot replace newer context or cumulative usage; identity mismatch remains rejected. No usage/caching savings are inferred.
+6. **Recovery boundary**: typed cancellation, checkpoint and handoff-decision invariants remain provider-neutral; selected result-acceptance helpers are now called by the real Saved Job engine.
 
-## Integration gates — not claimed complete
+## Existing safeguards retained
 
-1. Identify Agent Control's authoritative persistent job/lane store. Map all writer paths to the typed recovery states. Persist the generation and checkpoint receipt **before** acknowledging restart. Keep terminal status monotonic.
-2. Wire cancellation and process-launch reservation release into the existing job runner; verify before-PID cancellation, disconnect while spawning, and no unrelated process termination.
-3. Map daemon/client reconnection into an adapter with event-sequence replay and deduplication; retain browser drafts and lane IDs but never auto-submit an unacknowledged instruction without an idempotency key and operator authority.
-4. Add a bounded update-harness scenario for slow checkpoints, failed checkpoints and operator escalation; never replace an unconfirmed worker. Prove that a browser/phone exit cannot abort the authorised lifecycle controller.
-5. Reject re-use of old account or provider telemetry after identity generation changes. Distinguish reported/estimated/missing token usage. Never report cache savings from an estimate.
-6. Preserve human-approved pairing, stdin-only PIN handling, verified device capability gating and the ban on arbitrary ADB shell. Existing ADB commit `b45d7b9` (status/discovery, bounded reconnect and 16 tests) and Pixel/update-harness work are **baseline**, not new deliverables.
+- Human-authorised actions, governed handoffs, exact execution/account route identities and newer same-account authentication requalification.
+- Existing ADB commit `b45d7b9` (status/discovery, bounded reconnect and device-capability gates, 16 focused tests) and Pixel/update harness are not duplicated.
+- Human-approved pairing, stdin-only PIN handling and no arbitrary ADB shell.
+- Provider/platform-specific mechanisms remain inside adapters.
 
-## Evidence required before merge
+## Tests and evidence
 
-- Clean `npm run typecheck` and focused recovery tests, then full `npm test` and `npm run check`.
-- Replay tests for crash between checkpoint and persistence; user cancellation competing with handoff; provider switching and stale usage results; no duplicate execution.
-- Multi-process writer/cross-process durability qualification, with authoritative receipt IDs and account/provider/session provenance.
-- A separate physical Android/Termux qualification receipt when real hardware is available. No physical qualification is claimed here.
+- Windows isolated checkout: TypeScript typecheck passed.
+- Saved Job cancellation/race and recovery-boundary tests passed, including the three newly added race scenarios.
+- New out-of-order telemetry test passed after moving timestamp validation before cumulative merging.
+- New SSE snapshot cursor integration test passed.
+- New process-capture-failure test passed. Existing Windows suite has platform-sensitive failures requiring Linux comparison: Android procfs identity and inherited-output timing; an unrelated credential-store permissions test also failed on Windows.
+- Linux qualification, full suite and physical Android/reboot tests must be recorded separately; no assertion of their success follows from this file.
 
-The proposal deliberately does not confer new ADB privileges, bypass policy revocation or infer savings. Changes must be integrated and qualified before any release.
+## Remaining release gates / boundaries
+
+- The generic `plannedHandoffDecision` is **not yet wired into an authoritative service-replacement controller**. Locate the production update harness, integrate checkpoint receipts, bounded escalation and browser-client exit survival, then run simulated failure sequences. Do not invent an indefinite wait.
+- End-to-end browser draft retention, dashboard worker restart, daemon replacement and cross-process state durability have not been physically demonstrated.
+- Existing sealed route and context handoff support requires a provider-switch gap check before changing model-context transport. Opaque provider-held context must never silently cross adapters.
+- Context percentages must show UNKNOWN when a source does not report occupancy. No measured cache savings or billing claims.
+- No changes to Android/Termux pairing, authentication prompts, ADB permissions or production service configuration are proposed without a dedicated gap check.
+- **Do not merge, deploy or publish a release** until full Linux checks, relevant review and release governance gates pass.

@@ -608,7 +608,9 @@ function eventStream(service: AgentControlService, request: IncomingMessage, res
   const send = (event: ControlEvent) => response.write(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(redact(event))}\n\n`);
   const after = Number(request.headers['last-event-id'] ?? 0);
   for (const event of service.events.history(Number.isFinite(after) ? after : 0)) send(event);
-  response.write(`event: system.snapshot\ndata: ${JSON.stringify(redact(service.snapshot()))}\n\n`);
+  // A snapshot carries the authoritative replay cursor across daemon restarts.
+  const cursor = service.events.history(0).at(-1)?.id ?? 0;
+  response.write(`id: ${cursor}\nevent: system.snapshot\ndata: ${JSON.stringify(redact(service.snapshot()))}\n\n`);
   const unsubscribe = service.events.subscribe(send);
   const heartbeat = setInterval(() => response.write(': keepalive\n\n'), 15000);
   request.on('close', () => { clearInterval(heartbeat); unsubscribe(); });

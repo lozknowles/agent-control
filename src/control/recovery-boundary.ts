@@ -80,3 +80,13 @@ export function plannedHandoffDecision(snapshot: RecoverySnapshot, elapsedMs: nu
   if (snapshot.handoffConfirmed && snapshot.phase === 'RECOVERING') return 'READY_FOR_REPLACEMENT';
   return elapsedMs >= limitMs ? 'ESCALATE' : 'WAIT_FOR_CHECKPOINT';
 }
+
+/** Fail closed when a cancellation races with a successful provider response. */
+export function mayAcceptLiveCompletion(status: string, signalAborted: boolean): boolean {
+  return status === 'RUNNING' && !signalAborted;
+}
+
+/** A reconciliation result is valid only while its original recovery is pending. */
+export function mayAcceptReconciledCompletion(status: string): boolean {
+  return status === 'RECONNECTING';
+}

@@ -142,3 +142,16 @@ test('compaction, new context and resume are durable without resetting lifetime 
   assert.deepEqual(restored.contextLifecycle.map(item => item.kind), ['COMPACTION', 'NEW_CONTEXT', 'RESUME']);
   assert.deepEqual(restored.contextLifecycle.map(item => item.cumulative.totalTokens), [1_100, 1_320, 1_320]);
 });
+
+test('out-of-order telemetry cannot overwrite a newer dashboard sample or trigger a stale governor transition', () => {
+  const value = runtime(); let notifications=0;
+  value.subscribe(event=>{if(event.type==='telemetry') notifications++;});
+  value.observe({...sample('thread:fresh', {input:300, output:30, total:330, context:90, limit:100, authority:'authoritative'}), observedAt:at(20)});
+  const before=value.thread('thread:fresh');
+  const stale=value.observe({...sample('thread:fresh',{input:100, output:10, total:110, context:10, limit:100, authority:'authoritative'}),observedAt:at(10)});
+  assert.deepEqual(stale,before);
+  assert.deepEqual(value.thread('thread:fresh'),before);
+  assert.equal(notifications,1);
+  assert.equal(value.thread('thread:fresh').governor.state,'HANDOFF');
+  assert.throws(()=>value.observe({...sample('thread:fresh',{providerId:'another'}), observedAt:at(5)}),/identity_changed/);
+});
