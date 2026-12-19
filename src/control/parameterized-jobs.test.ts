@@ -151,8 +151,22 @@ test('saved-job ingress rejects credentials and parameterized run state redacts 
   }
 });
 
+
+/** Repository snapshot fixtures are read-only; restore permissions only inside the disposable fixture tree. */
+function cleanupReadOnlyFixture(root: string) {
+  const visit=(entry:string):void=>{
+    const stat=fs.lstatSync(entry);
+    if(stat.isSymbolicLink())return;
+    if(stat.isDirectory()){
+      fs.chmodSync(entry,0o700);
+      for(const name of fs.readdirSync(entry))visit(path.join(entry,name));
+    }else if(stat.isFile())fs.chmodSync(entry,0o600);
+  };
+  if(fs.existsSync(root)){visit(root);fs.rmSync(root,{recursive:true,force:true});}
+}
+
 test('late successful executor response cannot turn a user-cancelled execution into success', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cancel-race-')); t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-cancel-race-')); t.after(() => cleanupReadOnlyFixture(root));
   const repo = repository(root), executor = new FixtureExecutor(), s = setup(root, repo, executor), created = s.engine.runNow('review','operator');
   executor.beforeReturn = () => { const pending = s.engine.cancel(created.id, 'operator'); assert.equal(pending.status, 'CANCELLING'); };
   const result = await s.engine.execute(created.id);
@@ -164,7 +178,7 @@ test('late successful executor response cannot turn a user-cancelled execution i
 });
 
 test('cancellation during remote reconciliation blocks late completion until cleanup is confirmed', async t => {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-reconcile-race-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-reconcile-race-'));t.after(()=>cleanupReadOnlyFixture(root));
   const repo=repository(root);
   let finish!: (value: import('./parameterized-job-types.js').ReviewExecutionReconciliation)=>void;
   const executor: RepositoryReviewExecutor = {
@@ -187,7 +201,7 @@ test('cancellation during remote reconciliation blocks late completion until cle
 });
 
 test('overlapping allowed jobs have independent cancellation ownership', async t => {
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-concurrent-cancel-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-concurrent-cancel-'));t.after(()=>cleanupReadOnlyFixture(root));
   const repo=repository(root);
   const pending=new Map<string,(response:ReviewExecutionResponse)=>void>();
   let ready!:()=>void;const bothReady=new Promise<void>(resolve=>{ready=resolve;});
