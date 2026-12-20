@@ -512,7 +512,28 @@ async function jobCommand(url, body) {
 
 window.AgentControlArtifacts={openContent:openArtifactContent};
 document.addEventListener('DOMContentLoaded', () => {
-  document.querySelector('#natural-task-form').addEventListener('submit', event => { event.preventDefault(); const prompt = document.querySelector('#natural-task-prompt').value; jobCommand('/api/parcels', {prompt}).then(() => { document.querySelector('#natural-task-prompt').value = ''; }).catch(showError); });
+  const naturalPrompt = document.querySelector('#natural-task-prompt');
+  const draft = window.AgentControlDraft.create(sessionStorage);
+  naturalPrompt.value = draft.read();
+  naturalPrompt.addEventListener('input', () => draft.save(naturalPrompt.value));
+  document.querySelector('#natural-task-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const prompt = naturalPrompt.value;
+    if (!draft.begin(prompt)) return;
+    const submitButton = document.querySelector('#natural-task-submit');
+    if (submitButton) submitButton.disabled = true;
+    try {
+      await jobCommand('/api/parcels', {prompt});
+      // If the operator typed more while in-flight, retain the newer draft.
+      if (draft.succeeded(prompt, naturalPrompt.value)) naturalPrompt.value = '';
+    } catch (error) {
+      // An ambiguous network failure may follow accepted execution; never retry automatically.
+      draft.uncertain(naturalPrompt.value);
+      toast('Submission unconfirmed. Inspect Jobs before retrying; draft preserved.');
+    } finally {
+      if (submitButton) submitButton.disabled = state.operatorAuth !== 'authenticated';
+    }
+  });
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
     document.querySelectorAll('[data-view]').forEach(item => item.classList.toggle('active', item === button));
     const view = button.dataset.view;

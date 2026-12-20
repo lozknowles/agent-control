@@ -31,8 +31,8 @@ This work is independently implemented from behavioural requirements; no rebroad
 
 ## Remaining release gates / boundaries
 
-- The generic `plannedHandoffDecision` is **not yet wired into an authoritative service-replacement controller**. Locate the production update harness, integrate checkpoint receipts, bounded escalation and browser-client exit survival, then run simulated failure sequences. Do not invent an indefinite wait.
-- End-to-end browser draft retention, dashboard worker restart, daemon replacement and cross-process state durability have not been physically demonstrated.
+- A provider-neutral `ServiceReplacementCoordinator` now requires an injected, fail-closed operator authorisation hook, persists approval ownership, checks durable checkpoint receipts, limits checkpoint waiting, and fences ambiguous replacement attempts from replay. Its adapter boundary is exercised by failure-injection tests. **No OS-specific restart adapter or production update launcher is wired**, so live service replacement and physical reboot remain unqualified.
+- The browser now persists natural-task drafts within its tab and does not automatically retry an ambiguous POST. It preserves subsequent edits and warns to inspect Jobs before retrying. Script load order and pure state tests are exercised; end-to-end interactive reload, daemon replacement and cross-process state durability remain unqualified.
 - Existing sealed route and context handoff support requires a provider-switch gap check before changing model-context transport. Opaque provider-held context must never silently cross adapters.
 - Context percentages must show UNKNOWN when a source does not report occupancy. No measured cache savings or billing claims.
 - No changes to Android/Termux pairing, authentication prompts, ADB permissions or production service configuration are proposed without a dedicated gap check.

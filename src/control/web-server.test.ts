@@ -427,3 +427,12 @@ test('SSE replay snapshot carries an authoritative cursor for reconnect and daem
   assert.match(next,new RegExp('id: '+cursor+'\\nevent: system\\.snapshot'));
   assert.doesNotMatch(next,/event: lane\.status_changed/);
 });
+
+test('dashboard serves tab-local draft guard before its submission handler',async t=>{
+  const {server,base}=await running();t.after(()=>{server.closeAllConnections();server.close();});
+  const html=await (await fetch(base)).text();
+  assert.ok(html.indexOf('dashboard-draft.js')<html.indexOf('dashboard-enhancements.js'));
+  const asset=await fetch(base+'/dashboard-draft.js');
+  assert.equal(asset.status,200);
+  assert.match(await asset.text(),/Never auto-replay a POST/);
+});
