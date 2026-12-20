@@ -501,18 +501,56 @@ async function saveConfiguration() {
 
 async function jobCommand(url, body) {
   if (state.operatorAuth !== 'authenticated') { openOperator(); throw new Error('Operator authentication required'); }
+  const submittedToken = state.token;
   const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: `Bearer ${state.token}`}, body: JSON.stringify({...body, actor: 'web-operator'})});
   const result = await response.json();
+  if (submittedToken !== state.token) throw new Error('Operator session changed');
   if (response.status === 401) { authenticationExpired(); throw new Error('Operator authentication required'); }
   if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
   toast('Job command accepted by Agent Control');
-  await refresh();
+  await refresh().catch(() => toast('Job accepted. Dashboard refresh failed; reload to see current status.'));
   return result;
 }
 
 window.AgentControlArtifacts={openContent:openArtifactContent};
 document.addEventListener('DOMContentLoaded', () => {
-  document.querySelector('#natural-task-form').addEventListener('submit', event => { event.preventDefault(); const prompt = document.querySelector('#natural-task-prompt').value; jobCommand('/api/parcels', {prompt}).then(() => { document.querySelector('#natural-task-prompt').value = ''; }).catch(showError); });
+  const naturalPrompt = document.querySelector('#natural-task-prompt');
+  let owner = state.token;
+  let draft = window.AgentControlDraft.create(sessionStorage);
+  function syncDraft() {
+    const enabled = state.operatorAuth === 'authenticated' && Boolean(state.token);
+    if (owner !== state.token || (!enabled && state.operatorAuth !== 'checking')) {
+      draft.save('');
+      draft = window.AgentControlDraft.create(sessionStorage);
+      owner = state.token;
+    }
+    naturalPrompt.disabled = !enabled;
+    naturalPrompt.value = enabled ? draft.read() : '';
+  }
+  syncDraft();
+  document.addEventListener('agent-control:authentication-changed', syncDraft);
+  naturalPrompt.addEventListener('input', () => { if (!naturalPrompt.disabled) draft.save(naturalPrompt.value); });
+  document.querySelector('#natural-task-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const prompt = naturalPrompt.value;
+    if (naturalPrompt.disabled || owner !== state.token || !draft.begin(prompt)) return;
+    const submittedDraft = draft;
+    const submitButton = document.querySelector('#natural-task-submit');
+    if (submitButton) submitButton.disabled = true;
+    try {
+      await jobCommand('/api/parcels', {prompt});
+      if (draft !== submittedDraft) return;
+      // If the operator typed more while in-flight, retain the newer draft.
+      if (draft.succeeded(prompt, naturalPrompt.value)) naturalPrompt.value = '';
+    } catch (error) {
+      if (draft !== submittedDraft) return;
+      // An ambiguous network failure may follow accepted execution; never retry automatically.
+      draft.uncertain(naturalPrompt.value);
+      toast('Submission unconfirmed. Inspect Jobs before retrying; draft preserved.');
+    } finally {
+      if (submitButton && draft === submittedDraft) submitButton.disabled = state.operatorAuth !== 'authenticated';
+    }
+  });
   document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => {
     document.querySelectorAll('[data-view]').forEach(item => item.classList.toggle('active', item === button));
     const view = button.dataset.view;

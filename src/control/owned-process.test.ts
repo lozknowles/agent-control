@@ -150,6 +150,17 @@ for (const exitCode of [0, 7]) test('owned process drains inherited output befor
   assert.equal(restarted.get(id).state, exitCode === 0 ? 'EXITED' : 'FAILED');
 });
 
+test('failed process identity capture cannot leave an owned reservation or claim verified cleanup', async () => {
+  const adapter: ProcessTerminationAdapter = {
+    platform: 'win32',
+    capture: async () => { throw new Error('fixture_identity_capture_failed'); },
+    terminate: async () => { throw new Error('termination_must_not_use_unverified_identity'); }
+  };
+  const manager=new OwnedProcessManager(adapter);
+  await assert.rejects(manager.runProcess({command: process.execPath,args:['-e','setInterval(()=>{},1000)']}),/fixture_identity_capture_failed/);
+  assert.deepEqual(manager.activePids(),[]);
+  await new Promise(resolve=>setImmediate(resolve));
+});
 
 test('Windows inventory failure cannot certify cleanup or authorize a tree kill', async () => {
   const {WindowsTerminationAdapter} = await import('./owned-process.js'); let kills=0;

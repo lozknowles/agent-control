@@ -10,9 +10,29 @@ globalThis.fetch=(input,options={})=>{
 };
 const $=selector=>document.querySelector(selector);const esc=value=>String(value??'').replace(/[&<>'"]/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
 async function operatorAuthentication(token=state.token){const response=await fetch('/api/operator-auth',{headers:token?{Authorization:`Bearer ${token}`}:{}});if(!response.ok)throw new Error(`operator authentication ${response.status}`);return (await response.json()).state}
-async function refresh(){const requestedToken=state.token;const [response,operatorAuth]=await Promise.all([fetch('/api/status'),operatorAuthentication()]);if(!response.ok)throw new Error(`status ${response.status}`);state.snapshot=await response.json();if(requestedToken===state.token)state.operatorAuth=operatorAuth;if(!state.selected&&state.snapshot.lanes.length)state.selected=state.snapshot.lanes[0].id;if(state.selected&&!state.snapshot.lanes.some(l=>l.id===state.selected))state.selected=state.snapshot.lanes[0]?.id??null;render()}
-let lastPublishedOperatorAuth;
-function renderOperatorAuth(){const labels={disabled:'Operator disabled',authentication_required:'Operator authentication required',authenticated:'Operator authenticated',checking:'Checking operator authentication…'},label=labels[state.operatorAuth]||labels.authentication_required;$('#operator-button').textContent=label;$('#operator-button').classList.toggle('warning',state.operatorAuth==='authentication_required');const status=$('#operator-auth-state');if(status){status.textContent=state.operatorAuth==='authenticated'?'Operator authenticated. This submission will be authorized.':state.operatorAuth==='disabled'?'Operator disabled. Server configuration is required before submissions can run.':'Operator authentication required. Authenticate this browser tab before submitting.';status.className=`operator-auth-state ${state.operatorAuth}`;}const submit=$('#natural-task-submit');if(submit)submit.disabled=state.operatorAuth!=='authenticated';if(lastPublishedOperatorAuth!==state.operatorAuth){lastPublishedOperatorAuth=state.operatorAuth;document.dispatchEvent(new CustomEvent('agent-control:authentication-changed',{detail:{state:state.operatorAuth}}));}}
+let refreshSequence=0, appliedRefresh=0;
+async function refresh(){
+  const requestedToken=state.token, sequence=++refreshSequence;
+  const stale=()=>requestedToken!==state.token||sequence<appliedRefresh;
+  const [response,operatorAuth]=await Promise.all([fetch('/api/status'),operatorAuthentication()]);
+  if(stale())return;
+  if(response.status===401){
+    appliedRefresh=sequence;
+    if(requestedToken)authenticationExpired();
+    else {state.operatorAuth=operatorAuth;renderOperatorAuth();}
+    return;
+  }
+  if(!response.ok)throw new Error(`status ${response.status}`);
+  const snapshot=await response.json();
+  if(stale())return;
+  appliedRefresh=sequence;
+  state.snapshot=snapshot;
+  state.operatorAuth=operatorAuth;
+  if(!snapshot.lanes.some(l=>l.id===state.selected))state.selected=snapshot.lanes[0]?.id??null;
+  render();
+}
+let lastPublishedOperatorAuth, lastPublishedOperatorToken=state.token;
+function renderOperatorAuth(){const labels={disabled:'Operator disabled',authentication_required:'Operator authentication required',authenticated:'Operator authenticated',checking:'Checking operator authentication…'},label=labels[state.operatorAuth]||labels.authentication_required;$('#operator-button').textContent=label;$('#operator-button').classList.toggle('warning',state.operatorAuth==='authentication_required');const status=$('#operator-auth-state');if(status){status.textContent=state.operatorAuth==='authenticated'?'Operator authenticated. This submission will be authorized.':state.operatorAuth==='disabled'?'Operator disabled. Server configuration is required before submissions can run.':'Operator authentication required. Authenticate this browser tab before submitting.';status.className=`operator-auth-state ${state.operatorAuth}`;}const submit=$('#natural-task-submit');if(submit)submit.disabled=state.operatorAuth!=='authenticated';if(lastPublishedOperatorAuth!==state.operatorAuth||lastPublishedOperatorToken!==state.token){lastPublishedOperatorToken=state.token;lastPublishedOperatorAuth=state.operatorAuth;document.dispatchEvent(new CustomEvent('agent-control:authentication-changed',{detail:{state:state.operatorAuth}}));}}
 function render(){const snapshot=state.snapshot;if(!snapshot)return;$('#version').textContent=`v${snapshot.version}`;$('#health').textContent=snapshot.health.toUpperCase();$('#health').className=`status-pill ${snapshot.health}`;$('#lane-count').textContent=snapshot.lanes.length;renderOperatorAuth();if(!document.querySelector('#home-workspace')?.hidden)window.AgentControlFirstRun?.activate();renderLanes(snapshot.lanes);renderSystem(snapshot);renderProviders(snapshot.providers);renderLane(snapshot.lanes.find(l=>l.id===state.selected))}
 function renderLanes(lanes){$('#lane-list').innerHTML=lanes.map(lane=>`<button class="lane-card ${lane.id===state.selected?'active':''}" data-lane="${lane.id}"><span class="lane-card-top"><span><span class="dot ${esc(lane.status)}"></span> <span class="lane-name">${esc(lane.name)}</span></span><span class="status-pill ${esc(lane.status)}">${esc(lane.status)}</span></span><span class="lane-task-compact">${esc(lane.task)}</span><span class="lane-meta"><span>${esc(lane.mode)}</span><span>P${lane.priority}</span><span>${esc(lane.model)}</span></span></button>`).join('');document.querySelectorAll('[data-lane]').forEach(button=>button.addEventListener('click',()=>{state.selected=Number(button.dataset.lane);render()}))}
 function renderSystem(snapshot){const items=[['Scheduler',snapshot.paused?'PAUSED':'ACTIVE'],['Running',snapshot.scheduler.active],['Waiting',snapshot.scheduler.waiting],['Next lane',snapshot.scheduler.nextLaneId??'--'],['Approvals',snapshot.outstandingApprovals],['Restore point',snapshot.lastRestorePoint??'--']];$('#system-summary').innerHTML=`<div class="summary-grid">${items.map(([label,value])=>`<div class="summary-item"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('')}</div>`}
@@ -21,7 +41,7 @@ function renderLane(lane){$('#empty-state').hidden=Boolean(lane);$('#lane-detail
 function renderEvidence(lane){const phases=['claimed','evidence_collected','verified','accepted'],current=phases.indexOf(lane.verification.phase);const track=phases.map((phase,index)=>`<span class="phase ${index<=current?'done':''}">${esc(phase.replace('_',' '))}</span>${index<phases.length-1?'<span class="phase-arrow">→</span>':''}`).join('');const rows=lane.verification.evidence.map(item=>`<div class="evidence-row"><span class="evidence-type">${esc(item.type)}</span><span>${esc(item.description)}</span><span class="status-pill ${item.status==='failed'?'error':''}">${esc(item.status)}</span></div>`).join('');$('#tab-evidence').innerHTML=`<div class="phase-track">${track}</div><div class="data-card"><label>Claim</label><p>${esc(lane.verification.claim||'No claim recorded. A claim alone never verifies completion.')}</p></div><h3>Supporting evidence</h3><div class="evidence-list">${rows||'<div class="data-card"><p>No verification evidence recorded.</p></div>'}</div>`}
 function authenticationExpired(){eventAbort?.abort();state.token='';state.operatorAuth='authentication_required';sessionStorage.removeItem('agent-control-operator-token');renderOperatorAuth();openOperator('Operator authentication expired or was rejected. Re-authenticate to continue.')}
 async function command(action,body={}){if(state.operatorAuth!=='authenticated'){openOperator();throw new Error('Operator authentication required')}const response=await fetch(`/api/lanes/${state.selected}/${action}`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${state.token}`},body:JSON.stringify({...body,actor:'web-operator'})});const result=await response.json();if(response.status===401){authenticationExpired();throw new Error('Operator authentication required')}if(!response.ok)throw new Error(result.error||`HTTP ${response.status}`);toast(`${action} accepted`);await refresh();return result}
-let eventAbort=null,eventReconnect=null;
+let eventAbort=null,eventReconnect=null,lastEventId=0,reconnectDelayMs=1500;
 const controlEventTypes=Object.freeze(['system.snapshot','execution.session_changed','execution.session_output','lane.status_changed','lane.priority_changed','lane.mode_changed','lane.task_changed','lane.handoff','lane.clone','lane.reroute_requested','ownership.human_takeover','ownership.returned','verification.changed','provider.health_changed','provider.catalog_changed','resource.node_changed','system.paused_changed','job.saved_changed','job.run_created','job.run_changed','job.run_cancelled','job.run_authentication_resumed','job.run_retried','job.run_approved','job.schedule_changed','work.parcel_created','work.parcel_changed','cache.expert_invalidated','skill.learning_changed','capability.intelligence_changed','model.intelligence_changed','runtime.safety_changed','configuration.changed','token.telemetry','token.governor_transition','token.context_lifecycle','token.baton_created','token.handoff_result','retrieval.started','retrieval.provider_selected','retrieval.escalated','retrieval.evidence','retrieval.context_compiled','retrieval.rehydrated','retrieval.invalidated','retrieval.fallback','retrieval.failed','poe.conversation_changed','poe.proposal_changed','poe.speech_changed','poe.interrupted','failure']);
 function receiveControlEvent(type,value){if(!controlEventTypes.includes(type))return;document.dispatchEvent(new CustomEvent('agent-control:event-received',{detail:{type,receivedAt:performance.now()}}));addEvent(type,value);refresh().catch(showError);if((type==='capability.intelligence_changed'||type==='model.intelligence_changed'||type==='provider.catalog_changed'||type==='runtime.safety_changed')&&!document.querySelector('#models-workspace').hidden)loadModels().catch(showError)}
 async function connectEvents(){
@@ -29,12 +49,45 @@ async function connectEvents(){
   if(state.operatorAuth!=='authenticated'||!state.token)return;
   const controller=new AbortController();eventAbort=controller;
   try{
-    const response=await fetch('/api/events',{signal:controller.signal});
-    if(response.status===401){authenticationExpired();return}if(!response.ok||!response.body)throw new Error(`event stream ${response.status}`);
+    const headers=lastEventId>0?{'Last-Event-ID':String(lastEventId)}:{};
+    const response=await fetch('/api/events',{signal:controller.signal,headers});
+    if(controller.signal.aborted||eventAbort!==controller)return;
+    if(response.status===401){authenticationExpired();return}
+    if(!response.ok||!response.body)throw new Error('event stream '+response.status);
     $('#stream-state').textContent='LIVE';$('#stream-state').className='status-pill';
+    reconnectDelayMs=1500;
     const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
-    while(true){const item=await reader.read();if(item.done)break;buffer+=decoder.decode(item.value,{stream:true}).replace(/\r\n/g,'\n');let split;while((split=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);let type='message',data='';for(const line of frame.split('\n')){if(line.startsWith('event:'))type=line.slice(6).trim();else if(line.startsWith('data:'))data+=line.slice(5).trim();}if(data)receiveControlEvent(type,JSON.parse(data));}}
-  }catch(error){if(controller.signal.aborted)return;$('#stream-state').textContent='RECONNECTING';$('#stream-state').className='status-pill waiting';eventReconnect=setTimeout(()=>connectEvents(),1500)}
+    while(true){
+      const item=await reader.read();if(item.done)break;
+      buffer+=decoder.decode(item.value,{stream:true}).replace(/\r\n/g,'\n');
+      if(buffer.length>1_048_576)throw new Error('event stream frame exceeds limit');
+      let split;
+      while((split=buffer.indexOf('\n\n'))>=0){
+        const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);
+        let type='message',data='',id=null;
+        for(const line of frame.split('\n')){
+          if(line.startsWith('event:'))type=line.slice(6).trim();
+          else if(line.startsWith('data:'))data+=line.slice(5).trim();
+          else if(line.startsWith('id:')){const parsed=Number(line.slice(3).trim());if(Number.isSafeInteger(parsed)&&parsed>=0)id=parsed;}
+        }
+        if(!data)continue;
+        if(type==='system.snapshot'){
+          if(id!==null)lastEventId=id;
+        }else if(id!==null){
+          if(id<=lastEventId)continue;
+          lastEventId=id;
+        }
+        receiveControlEvent(type,JSON.parse(data));
+      }
+    }
+  }catch(error){if(controller.signal.aborted)return;}
+  finally{
+    if(!controller.signal.aborted&&state.operatorAuth==='authenticated'){
+      $('#stream-state').textContent='RECONNECTING';$('#stream-state').className='status-pill waiting';
+      eventReconnect=setTimeout(()=>connectEvents(),reconnectDelayMs);
+      reconnectDelayMs=Math.min(15_000,reconnectDelayMs*2);
+    }
+  }
 }
 function renderEventStream(){
   const filter=$('#event-job-filter'),identity=window.AgentControlIdentity,runs=[...new Set(state.events.map(item=>item.runId).filter(Boolean))];
