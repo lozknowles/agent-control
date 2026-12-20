@@ -403,3 +403,36 @@ test('target environment diagnostic requires authentication and creates no jobs'
 test('target continuation preparation is authenticated and cannot dispatch or create jobs',async()=>{const {control,runtime}=serviceWithJobs();let calls=0;runtime.registerTargetReset('fixture',{state:()=>undefined,prepareContinuation:async()=>{calls++;return {status:'PASS'};}} as any);const server=startWebDashboard(control,{host:'127.0.0.1',port:0,operatorToken:'test-token',assetsDir:path.resolve('assets/dashboard')});await once(server,'listening');const url=`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/targets/fixture/reset-continuations`;try{assert.equal((await unauthenticatedFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);assert.equal((await unauthenticatedFetch(url)).status,401);assert.equal(calls,0);const result=await fetch(url,{method:'POST',headers:{Authorization:'Bearer test-token','Content-Type':'application/json'},body:JSON.stringify({approveReset:true,reason:'test',requestKey:'one',expiresAt:new Date(Date.now()+60000).toISOString()})});assert.equal(result.status,200);assert.equal(calls,1);assert.equal(runtime.ledger.list().length,0);}finally{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}});
 
 test('Shared Speech stream preserves operator authentication and origin boundary',async t=>{const {control,server,base}=await running();t.after(()=>server.close());let invoked=0;(control as any).poeConversation=()=>({actorId:'web-operator'});(control as any).sharedSpeakPoe=async function*(){invoked++;yield{type:'speech.finished',turnId:'t',provider:'fixture'};};const url=base+'/api/poe/conversations/c/speech-stream';const body=JSON.stringify({turnId:'t'});assert.equal((await unauthenticatedFetch(url,{method:'POST',headers:{'content-type':'application/json'},body})).status,401);assert.equal((await unauthenticatedFetch(url,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer test-token',origin:'https://evil.invalid'},body})).status,403);assert.equal(invoked,0);const response=await unauthenticatedFetch(url,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer test-token'},body});assert.equal(response.status,200);assert.match(response.headers.get('content-type')??'',/text\/event-stream/);assert.match(await response.text(),/speech.finished/);assert.equal(invoked,1);});
+
+test('SSE replay snapshot carries an authoritative cursor for reconnect and daemon replacement', async t => {
+  const {control,server,base}=await running();
+  t.after(()=>{server.closeAllConnections();server.close();});
+  control.pauseLane(1,'test');
+  const firstAbort=new AbortController();
+  const first=await fetch(`${base}/api/events`,{headers:{'Last-Event-ID':'0'},signal:firstAbort.signal});
+  const firstReader=first.body!.getReader();let transcript='';
+  for(let i=0;i<4&&!transcript.includes('event: system.snapshot');i++){
+    const chunk=await firstReader.read();transcript+=new TextDecoder().decode(chunk.value);
+  }
+  firstAbort.abort();
+  assert.match(transcript,/event: lane\.status_changed/);
+  assert.match(transcript,/id: \d+\nevent: system\.snapshot/);
+  const cursor=Number(transcript.match(/id: (\d+)\nevent: system\.snapshot/)?.[1]);
+  assert.ok(Number.isSafeInteger(cursor)&&cursor>0);
+
+  const secondAbort=new AbortController();
+  const second=await fetch(`${base}/api/events`,{headers:{'Last-Event-ID':String(cursor)},signal:secondAbort.signal});
+  const secondReader=second.body!.getReader(),next=new TextDecoder().decode((await secondReader.read()).value);
+  secondAbort.abort();
+  assert.match(next,new RegExp('id: '+cursor+'\\nevent: system\\.snapshot'));
+  assert.doesNotMatch(next,/event: lane\.status_changed/);
+});
+
+test('dashboard serves tab-local draft guard before its submission handler',async t=>{
+  const {server,base}=await running();t.after(()=>{server.closeAllConnections();server.close();});
+  const html=await (await fetch(base)).text();
+  assert.ok(html.indexOf('dashboard-draft.js')<html.indexOf('dashboard-enhancements.js'));
+  const asset=await fetch(base+'/dashboard-draft.js');
+  assert.equal(asset.status,200);
+  assert.match(await asset.text(),/Never auto-replay a POST/);
+});

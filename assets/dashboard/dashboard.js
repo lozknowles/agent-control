@@ -21,7 +21,7 @@ function renderLane(lane){$('#empty-state').hidden=Boolean(lane);$('#lane-detail
 function renderEvidence(lane){const phases=['claimed','evidence_collected','verified','accepted'],current=phases.indexOf(lane.verification.phase);const track=phases.map((phase,index)=>`<span class="phase ${index<=current?'done':''}">${esc(phase.replace('_',' '))}</span>${index<phases.length-1?'<span class="phase-arrow">→</span>':''}`).join('');const rows=lane.verification.evidence.map(item=>`<div class="evidence-row"><span class="evidence-type">${esc(item.type)}</span><span>${esc(item.description)}</span><span class="status-pill ${item.status==='failed'?'error':''}">${esc(item.status)}</span></div>`).join('');$('#tab-evidence').innerHTML=`<div class="phase-track">${track}</div><div class="data-card"><label>Claim</label><p>${esc(lane.verification.claim||'No claim recorded. A claim alone never verifies completion.')}</p></div><h3>Supporting evidence</h3><div class="evidence-list">${rows||'<div class="data-card"><p>No verification evidence recorded.</p></div>'}</div>`}
 function authenticationExpired(){eventAbort?.abort();state.token='';state.operatorAuth='authentication_required';sessionStorage.removeItem('agent-control-operator-token');renderOperatorAuth();openOperator('Operator authentication expired or was rejected. Re-authenticate to continue.')}
 async function command(action,body={}){if(state.operatorAuth!=='authenticated'){openOperator();throw new Error('Operator authentication required')}const response=await fetch(`/api/lanes/${state.selected}/${action}`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${state.token}`},body:JSON.stringify({...body,actor:'web-operator'})});const result=await response.json();if(response.status===401){authenticationExpired();throw new Error('Operator authentication required')}if(!response.ok)throw new Error(result.error||`HTTP ${response.status}`);toast(`${action} accepted`);await refresh();return result}
-let eventAbort=null,eventReconnect=null;
+let eventAbort=null,eventReconnect=null,lastEventId=0,reconnectDelayMs=1500;
 const controlEventTypes=Object.freeze(['system.snapshot','execution.session_changed','execution.session_output','lane.status_changed','lane.priority_changed','lane.mode_changed','lane.task_changed','lane.handoff','lane.clone','lane.reroute_requested','ownership.human_takeover','ownership.returned','verification.changed','provider.health_changed','provider.catalog_changed','resource.node_changed','system.paused_changed','job.saved_changed','job.run_created','job.run_changed','job.run_cancelled','job.run_authentication_resumed','job.run_retried','job.run_approved','job.schedule_changed','work.parcel_created','work.parcel_changed','cache.expert_invalidated','skill.learning_changed','capability.intelligence_changed','model.intelligence_changed','runtime.safety_changed','configuration.changed','token.telemetry','token.governor_transition','token.context_lifecycle','token.baton_created','token.handoff_result','retrieval.started','retrieval.provider_selected','retrieval.escalated','retrieval.evidence','retrieval.context_compiled','retrieval.rehydrated','retrieval.invalidated','retrieval.fallback','retrieval.failed','poe.conversation_changed','poe.proposal_changed','poe.speech_changed','poe.interrupted','failure']);
 function receiveControlEvent(type,value){if(!controlEventTypes.includes(type))return;document.dispatchEvent(new CustomEvent('agent-control:event-received',{detail:{type,receivedAt:performance.now()}}));addEvent(type,value);refresh().catch(showError);if((type==='capability.intelligence_changed'||type==='model.intelligence_changed'||type==='provider.catalog_changed'||type==='runtime.safety_changed')&&!document.querySelector('#models-workspace').hidden)loadModels().catch(showError)}
 async function connectEvents(){
@@ -29,12 +29,44 @@ async function connectEvents(){
   if(state.operatorAuth!=='authenticated'||!state.token)return;
   const controller=new AbortController();eventAbort=controller;
   try{
-    const response=await fetch('/api/events',{signal:controller.signal});
-    if(response.status===401){authenticationExpired();return}if(!response.ok||!response.body)throw new Error(`event stream ${response.status}`);
+    const headers=lastEventId>0?{'Last-Event-ID':String(lastEventId)}:{};
+    const response=await fetch('/api/events',{signal:controller.signal,headers});
+    if(response.status===401){authenticationExpired();return}
+    if(!response.ok||!response.body)throw new Error('event stream '+response.status);
     $('#stream-state').textContent='LIVE';$('#stream-state').className='status-pill';
+    reconnectDelayMs=1500;
     const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
-    while(true){const item=await reader.read();if(item.done)break;buffer+=decoder.decode(item.value,{stream:true}).replace(/\r\n/g,'\n');let split;while((split=buffer.indexOf('\n\n'))>=0){const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);let type='message',data='';for(const line of frame.split('\n')){if(line.startsWith('event:'))type=line.slice(6).trim();else if(line.startsWith('data:'))data+=line.slice(5).trim();}if(data)receiveControlEvent(type,JSON.parse(data));}}
-  }catch(error){if(controller.signal.aborted)return;$('#stream-state').textContent='RECONNECTING';$('#stream-state').className='status-pill waiting';eventReconnect=setTimeout(()=>connectEvents(),1500)}
+    while(true){
+      const item=await reader.read();if(item.done)break;
+      buffer+=decoder.decode(item.value,{stream:true}).replace(/\r\n/g,'\n');
+      if(buffer.length>1_048_576)throw new Error('event stream frame exceeds limit');
+      let split;
+      while((split=buffer.indexOf('\n\n'))>=0){
+        const frame=buffer.slice(0,split);buffer=buffer.slice(split+2);
+        let type='message',data='',id=null;
+        for(const line of frame.split('\n')){
+          if(line.startsWith('event:'))type=line.slice(6).trim();
+          else if(line.startsWith('data:'))data+=line.slice(5).trim();
+          else if(line.startsWith('id:')){const parsed=Number(line.slice(3).trim());if(Number.isSafeInteger(parsed)&&parsed>=0)id=parsed;}
+        }
+        if(!data)continue;
+        if(type==='system.snapshot'){
+          if(id!==null)lastEventId=id;
+        }else if(id!==null){
+          if(id<=lastEventId)continue;
+          lastEventId=id;
+        }
+        receiveControlEvent(type,JSON.parse(data));
+      }
+    }
+  }catch(error){if(controller.signal.aborted)return;}
+  finally{
+    if(!controller.signal.aborted&&state.operatorAuth==='authenticated'){
+      $('#stream-state').textContent='RECONNECTING';$('#stream-state').className='status-pill waiting';
+      eventReconnect=setTimeout(()=>connectEvents(),reconnectDelayMs);
+      reconnectDelayMs=Math.min(15_000,reconnectDelayMs*2);
+    }
+  }
 }
 function renderEventStream(){
   const filter=$('#event-job-filter'),identity=window.AgentControlIdentity,runs=[...new Set(state.events.map(item=>item.runId).filter(Boolean))];

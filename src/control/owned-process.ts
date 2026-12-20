@@ -267,7 +267,7 @@ export class OwnedProcessManager implements OwnedExecution {
       return new Promise<never>((_resolve, reject) => {
         child.once('error', reject);
         child.once('close', () => reject(new Error('owned_process_pid_unavailable')));
-      });
+      }).finally(() => launch.cleanup?.());
     }
     const pid = child.pid;
     const scope = this.executionScope ? {...this.executionScope, ...(request.session?.crewRole ? {crewRole: request.session.crewRole} : {})} : undefined;
@@ -334,7 +334,16 @@ export class OwnedProcessManager implements OwnedExecution {
     // not reported as an unhandled rejection; callers still await the original
     // promise below and receive the same failure.
     void result.catch(() => undefined);
-    const identity = await this.termination.capture(pid);
+    let identity: OwnedProcessIdentity;
+    try { identity = await this.termination.capture(pid); }
+    catch (error) {
+      // The controller owns this exact ChildProcess object, not an arbitrary PID.
+      // Identity capture failed: request direct-child termination without
+      // representing cleanup as verified or attempting an unsafe tree kill.
+      try { child.kill(); } catch { /* A completed child is already gone. */ }
+      launch.cleanup?.();
+      throw error;
+    }
     const tracked: TrackedProcess = {child, identity, completed};
     this.processes.set(pid, tracked);
     const onAbort = () => { void this.terminate(pid, typeof signal?.reason === 'string' ? signal.reason : 'owned_process_aborted'); };
