@@ -2,6 +2,8 @@
 
 **How did 38 passes become 80 without a cloud call?** On 31 December 2026 Qwen4 Dynamic v3.5 solved 38 of 100 coding exercises on its first attempt. Agent Control asked it to fix specific errors, recovering 37 more. Asking for a fresh solution recovered another five. No model weights changed.
 
+[**Run the full 500-assignment benchmark**](full500/) ? Includes the frozen prompts, six graders and a head-to-head CSV report.
+
 [Replay the scores](#1-replay-the-scores) · [Watch a repair](#2-watch-a-repair) · [Try your own model](#3-try-your-own-model) · [Read the configuration](config.json)
 
 <img src="flow.svg" width="620" alt="38 tasks passed first time, 37 more after targeted repair, and 5 more after a fresh solution. The separate 500-task hybrid run passed 490.">
