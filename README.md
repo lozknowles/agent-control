@@ -4,7 +4,7 @@
 
 # Agent Control ATLAS
 
-[**Run all 500 coding assignments**](benchmarks/configuration-11/full500/) ? Compare your results with the original per-task scores.
+[**Run all 500 coding assignments**](benchmarks/configuration-11/full500/) | Compare your results with the original per-task scores.
 
 [**Try Configuration 11**](benchmarks/configuration-11/) · Replay the coding results offline, follow a repair in Docker or connect a local model. [View the diagram](benchmarks/configuration-11/flow.svg).
 
