@@ -4,6 +4,8 @@
 
 # Agent Control ATLAS
 
+[**Try Configuration 11**](benchmarks/configuration-11/) · Replay the coding results offline, follow a repair in Docker or connect a local model. [View the diagram](benchmarks/configuration-11/flow.svg).
+
 Agent Control can execute digest-bound [Agent Control Lab agent templates](docs/agent-templates.md) through its existing Work Parcel and Job Runtime path. Templates declare specialist instructions and requirements; runtime policy remains authoritative.
 
 **Governed Computer Use:** provider-neutral `STEP` and `MANAGED_RUN` Jobs keep execution separate from independent verification, retain normalized lifecycle evidence, and route by capability, verified history, locality and budget. Playwright/Edge and Windows Sky/Notepad are physically qualified for one shared frozen text-entry intent; unrestricted desktop autonomy is not. See the [managed-run architecture](docs/computer-use-managed-runs.md).

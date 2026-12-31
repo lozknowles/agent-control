@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1380" viewBox="0 0 1080 1380" role="img" aria-labelledby="title desc">
+<title id="title">How Agent Control took Qwen4 from 38 to 80 passes</title>
+<desc id="desc">On 100 tasks, 38 passed on the first attempt. Of the 62 that failed public checks, 37 passed after a targeted repair. A fresh solution recovered five of the remaining 25. In a separate run, 429 local passes and 61 Codex rescues yielded 490 passes out of 500.</desc>
+<style>
+text { font-family: Arial, "Liberation Sans", sans-serif; fill:#142d40 }
+.k {font-size:23px;font-weight:bold;letter-spacing:2.4px}
+.h {font-size:40px;font-weight:bold}
+.p {font-size:29px}
+.b {font-size:30px;font-weight:bold}
+.n {font-size:52px;font-weight:bold;fill:#026c59}
+.g {fill:#026c59}
+.w {fill:white}
+.m {fill:#a4f1d8}
+</style>
+<rect width="1080" height="1380" fill="#f3f6f5"/>
+<rect width="1080" height="254" fill="#102c40"/>
+<text x="56" y="60" class="k m">AGENT CONTROL    /    CONFIGURATION 11</text>
+<text x="52" y="143" class="w" font-size="70" font-weight="bold">From 38 to 80 passes</text>
+<text x="56" y="207" class="p w">100 coding tasks   ·   Qwen4 Dynamic v3.5   ·   Local only</text>
+<text x="56" y="313" class="k">LOCAL ATTEMPTS</text>
+<text x="883" y="313" text-anchor="middle" class="k g">TOTAL PASSED</text>
+<g fill="white" stroke="#cad9dc" stroke-width="2">
+<rect x="54" y="343" width="608" height="142" rx="18"/>
+<rect x="54" y="565" width="608" height="142" rx="18"/>
+<rect x="54" y="787" width="608" height="142" rx="18"/>
+</g>
+<g stroke="#658090" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+<path d="M105 486v65m-12 -12 12 12 12 -12 M105 708v65m-12 -12 12 12 12 -12"/>
+<path stroke="#07866e" d="M664 414h67m-12 -12 12 12 -12 12 M664 636h67m-12 -12 12 12 -12 12 M664 858h67m-12 -12 12 12 -12 12"/>
+</g>
+<text x="84" y="402" class="h">1. Draft a solution</text>
+<text x="84" y="450" class="p">Qwen tackles all 100 tasks.</text>
+<text x="140" y="534" class="p">62 fail public checks</text>
+<text x="84" y="624" class="h">2. Fix the specific error</text>
+<text x="84" y="672" class="p">Use the feedback and prior answer.</text>
+<text x="140" y="756" class="p">25 still fail public checks</text>
+<text x="84" y="846" class="h">3. Try a fresh solution</text>
+<text x="84" y="894" class="p">Rethink the task with a simpler plan.</text>
+<g fill="#d4f3e8">
+<rect x="741" y="343" width="284" height="142" rx="18"/>
+<rect x="741" y="565" width="284" height="142" rx="18"/>
+<rect x="741" y="787" width="284" height="142" rx="18"/>
+</g>
+<g text-anchor="middle">
+<text x="883" y="410" class="n">38</text><text x="883" y="451" class="p g">first try</text>
+<text x="883" y="632" class="n">75</text><text x="883" y="673" class="p g">+37 fixed</text>
+<text x="883" y="854" class="n">80</text><text x="883" y="895" class="p g">+5 fixed</text>
+</g>
+<text x="56" y="993" class="b">What counts as a pass?</text>
+<text x="56" y="1038" class="p">Each answer must pass 8 public and 16 hidden cases.</text>
+<text x="56" y="1080" class="p">Only public failures trigger retries. 20 tasks remained unsolved.</text>
+<rect y="1127" width="1080" height="253" fill="#102c40"/>
+<text x="56" y="1183" class="k m">SEPARATE RUN    /    500 TASKS WITH CODEX FALLBACK</text>
+<text x="54" y="1250" class="h w">429 local + 61 via Codex = 490 passes</text>
+<text x="56" y="1302" class="p w">Agent Control referred 70 tasks to Codex.</text>
+<text x="56" y="1346" class="p w">Codex alone passed 464 with one attempt per task.</text>
+</svg>

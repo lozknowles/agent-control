@@ -1,0 +1,37 @@
+{
+  "configuration": 11,
+  "localStages": ["draft", "repair", "rebuild"],
+  "codexFallback": false,
+  "publicCases": 8,
+  "hiddenCases": 16,
+  "timeoutMs": 180000,
+  "maximumOutputTokens": 1024,
+  "previousAnswerChars": 2200,
+  "diagnosticChars": 460,
+  "reviewPolicy": "Independently assess the draft before acting. Trace operands through guards and test boundary examples against the contract. Give a concrete reason for each decision. Preserve correct code over cosmetic churn. Resolve conflicting advice by evidence, clarify missing requirements, and still deliver the specified behavior. Check unsigned arithmetic, complete loop state, and final aggregation on paper.",
+  "repair": {
+    "format": "Repackage the answer as strict JSON with escaped newlines.",
+    "tests": "Trace the failing case. Identify the first wrong intermediate value and correct the logic.",
+    "other": "Repair the interface or compiler error first."
+  },
+  "rebuild": "Rebuild independently using a simpler algorithm. Verify against the example.",
+  "schema": {
+    "type": "object",
+    "required": ["review", "first", "second"],
+    "properties": {"review":{"type":"string"}, "first":{"type":"string"}, "second":{"type":"string"}},
+    "additionalProperties": false
+  },
+  "referenceEngine": {
+    "model": "Qwen4-35B-A3B",
+    "quantisations": ["UD-IQ4_XS", "UD-Q4_K_XL"],
+    "context": 4096,
+    "prefill": 4096,
+    "kv": "int8",
+    "greedy": true,
+    "thinking": false,
+    "spec": 3,
+    "specMinP": 0.5,
+    "mtp": "Q8_0 sidecar with IQ4_NL experts",
+    "reserveMiB": 512
+  }
+}
