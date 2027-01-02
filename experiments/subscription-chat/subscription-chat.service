@@ -1,0 +1,21 @@
+[Unit]
+Description=Agent Control subscription chat desk
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/subscription-chat
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=AC_SESSION_FILE=%h/.config/subscription-chat/session
+ExecStart=/usr/bin/env node sentinel.mjs --subscriptions %h/.config/subscription-chat/routes.json
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=30
+MemoryMax=2G
+CPUQuota=100%
+TasksMax=128
+
+[Install]
+WantedBy=default.target
