@@ -1,29 +1,39 @@
-# Subscription chat pilot
+# Subscription chat desk on Sentinel
 
-This experimental companion is separate from Configuration 14. It does not register an Agent Control provider, run benchmark jobs, touch the GPU, or install a service.
+The browser sends the displayed prompt to each selected, enabled client once after confirmation. Grok uses Grok Build ACP with cached login. Gemini uses Antigravity CLI structured stdin with Google One AI credit overages turned off for the invocation. These clients can differ from the consumer web chat products. No tabs, cookies, browser passwords or third-party API keys are needed. The desk has no paid API fallback. Model availability, account billing and installed client versions need real host checks. A timeout can still consume quota. The service does not share state with Configuration 14 or register as a production Agent Control provider.
 
-## Browser only
+## Deploy privately
 
-Open Agent-Control-Chat.html in a browser. Choose a mode, enter a non-sensitive task and select accounts. Copy the prompt into each signed-in chat and paste each response back. Muse and local Qwen use your own window because no endpoint has been verified. For consensus choose a final reviewer. Debate adds one critique round before review. Competition ranks the scores you supply, with equal scores retained. Review the entire prompt before sharing it with another provider. Names and sensitive content may still appear in answers. Export JSON before closing the tab. Exports are unencrypted and include the conversation.
+Use a separate unprivileged Sentinel account with its own home, no private repositories, credentials for unrelated services, plugins, MCP servers, hooks or shared client state. Use trusted Node 22+ and official clients. Keep files outside the benchmark checkout. The account's user service manager must be running. Check port 8741 is free and do not overwrite an existing installation or configuration.
 
-## Sentinel pilot
-
-Use Node 22+ on a dedicated unprivileged Linux account with no access to private repositories or server credentials. Use a trusted Codex CLI with ChatGPT login in that account's default home. Avoid shared CLI state, installed tools and external integrations. Check included usage, extra credits and automatic purchases in the account first. CLI sign-in does not establish remaining quota. If spending cannot be ruled out, stay in manual mode.
-
-From this folder run the local checks, then optionally start the foreground listener.
+1. Place this directory at ~/subscription-chat. Run the following as the dedicated account in that directory on a fresh install.
 
 ```sh
 node --test *.test.mjs
-codex login status
-node sentinel.mjs --allow-chatgpt
+install -d -m 700 ~/.config/subscription-chat ~/.config/systemd/user
+(umask 077; set -C; printf '{}\n' > ~/.config/subscription-chat/routes.json)
+install -m 600 subscription-chat.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now subscription-chat.service
+systemctl --user is-active subscription-chat.service
+curl -fsS http://127.0.0.1:8741/ | grep '^const enabled='
 ```
 
-Forward port 8741 from your workstation using an existing trusted SSH connection with local forwarding 127.0.0.1:8741:127.0.0.1:8741. Open the private URL printed by the listener. Keep that URL private. Stop with Ctrl+C and close the tunnel after use. Do not expose this server through a public proxy.
+2. Empty configuration starts the private UI with zero connected providers. Use existing SSH local forwarding (127.0.0.1:8741 to 127.0.0.1:8741 on Sentinel). Open the private URL in ~/.config/subscription-chat/session through the tunnel. Keep the fragment private. A restart changes it. Never expose the listener through a public proxy. Confirm start after logout separately. Stop with systemctl --user disable --now subscription-chat.service.
 
-Only the Codex button sends a request. It requires confirmation per round, passes text via stdin and prefixes a fixed text-only instruction. It uses an ephemeral read-only invocation and a temporary directory. This does not replace OS isolation. The launcher omits API key environment variables, checks ChatGPT sign-in, ignores user configuration and has no fallback provider. The pilot cannot verify provider-side billing or stop work already accepted upstream. A timeout is not evidence of zero usage. No browser cookies are read.
+3. Use grok login --device-auth and agy login --no-browser for personal accounts if required. The owner should complete sign-in directly. Verify grok models and agy models and the clients’ supported flags. Check the first-party model is included and automatic top-ups, paid usage, existing paid credit draw and overages are disabled or unavailable. Do not change billing settings, purchase anything or enable a provider when uncertain. Check agy login --status and agy usage --json. Use isolated default profiles without API keys. A custom ~/.grok/config.toml blocks the route. The service does not read token files. Machine policies must not redirect requests or permit paid usage.
 
-## Qualification still required
+4. Add only verified providers to routes.json using real first-party IDs. The two flags are operator attestations, not automated billing checks. The example is deliberately disabled and must be edited before use. Omit unavailable providers entirely.
 
-Test with real browser controls and an isolated Sentinel account, then verify a non-sensitive response and compare allowance before and after. Confirm Grok and Gemini client entitlements and the intended Muse product before adding automated routes. For native integration use the existing job authorisation, audit, routing and cancellation paths. Do not use benchmark prompts or share answers with other providers without review.
+```json
+{
+  "Grok":{"model":"grok-REPLACE","personalLoginVerified":false,"paidUsageDisabled":false},
+  "Gemini":{"model":"gemini-REPLACE","personalLoginVerified":false,"paidUsageDisabled":false}
+}
+```
 
-The Node tests use a simulated DOM and fake responses. They exercise all modes, CLI refusal, temporary file cleanup and live loopback HTTP controls without model calls.
+5. Restart the user service and open the refreshed session. Verify one harmless short reply per enabled route and compare allowance and billing before and after. If status is uncertain revert that route. Do not send benchmark material. Restrict prompts to non-sensitive text. Review the prompt before any critique or review round. Responses may include identifying information. A failed provider can be retried separately by clicking Send again. Exported JSON includes all answers and prompts in plaintext. Provider clients may retain their own history.
+
+## Other modes and checks
+
+Opening the HTML file alone is manual. The separate foreground command node sentinel.mjs --allow-chatgpt retains the previous Codex-only pilot on the same port. Do not run both at once. The Node tests use simulated browser controls and fake local clients with a real loopback listener. They do not prove live entitlements or client compatibility.
