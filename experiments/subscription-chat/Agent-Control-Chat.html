@@ -24,7 +24,7 @@ article{margin:0}#status{color:#714414;font-weight:600}#out{white-space:pre-wrap
 <div class="row" id="choices"></div><button class="primary" id="start">Prepare prompts</button></section>
 <div id="status" role="status"></div>
 <div id="job" hidden><section><small id="step"></small><h2 id="title"></h2>
-<p>Copy the prompt, open your signed-in chat, then paste its answer below. Use a fresh conversation for each independent answer.</p>
+<p>Use Send for connected accounts. For other accounts, open a fresh chat and paste the answer below.</p>
 <textarea id="prompt" aria-label="Prompt to share" readonly></textarea>
 <div class="row"><button id="copy">Copy prompt</button><button hidden id="run">Send once to Codex</button><button id="save">Export record</button><button id="reset">New task</button></div>
 </section><div id="cards"></div><section id="actions" class="row"><button class="primary" id="next">Continue</button></section>
@@ -35,12 +35,13 @@ article{margin:0}#status{color:#714414;font-weight:600}#out{white-space:pre-wrap
 const $=id=>document.getElementById(id)
 const urls={ChatGPT:'https://chatgpt.com/',Codex:'https://chatgpt.com/codex',Grok:'https://grok.com/',Gemini:'https://gemini.google.com/',Claude:'https://claude.ai/',Muse:null,Qwen:null}
 const hints=['Choose one account.','Collect independent answers, then choose a reviewer to reconcile them.','Collect answers, exchange critiques with provider labels removed, then request a final review.','Enter a scoring rule in the assignment. Score each answer from 0 to 100 using your own checks.']
+const enabled=[]
 let job,people,stage,reviewer,busy=false
 function node(tag,parent,text){const el=document.createElement(tag);el.textContent=text;parent.append(el);return el}
 function message(text){$('status').textContent=text}
 for(const name of Object.keys(urls)){
  const label=node('label',$('choices'),'')
- const box=node('input',label,'');box.type='checkbox';box.value=name;box.checked=['Codex','Gemini'].includes(name);label.append(name)
+ const box=node('input',label,'');box.type='checkbox';box.value=name;box.checked=['Grok','Gemini'].includes(name);label.append(name)
 }
 $('mode').onchange=()=>{$('hint').textContent=hints[$('mode').selectedIndex]}
 $('mode').onchange()
@@ -56,7 +57,9 @@ function draw(name,names,prompt){
  message('');stage={name,prompt,answers:[]};job.rounds.push(stage)
  $('step').textContent=job.mode.toUpperCase()+' / ROUND '+job.rounds.length
  $('title').textContent=name;$('prompt').value=prompt;$('cards').replaceChildren()
- $('run').hidden=!(names.includes('Codex')&&location.hostname==='127.0.0.1'&&location.protocol==='http:')
+ const connected=names.filter(n=>enabled.includes('/'+n.toLowerCase()))
+ $('run').hidden=!connected.length
+ $('run').textContent='Send to '+connected.join(' + ')
  for(const provider of names){
   const card=node('article',$('cards'),'');node('h2',card,provider)
   if(urls[provider]){const a=node('a',card,'Open '+provider+' ↗');a.href=urls[provider];a.target='_blank';a.rel='noopener noreferrer'}
@@ -64,7 +67,8 @@ function draw(name,names,prompt){
   const area=node('textarea',card,'');area.placeholder='Paste answer here';area.setAttribute('aria-label',provider+' answer')
   const entry={provider,source:'manual',text:''};stage.answers.push(entry)
   area.oninput=()=>{entry.text=area.value;entry.source='manual';entry.updated=new Date().toISOString()}
-  if(provider==='Codex')area.id='codex'
+  area.id='answer-'+provider
+  if(connected.includes(provider))node('small',card,'CONNECTED')
   if(job.mode==='Competition'){
    const field=node('label',card,'Verified score   '),score=node('input',field,'')
    score.type='number';score.min=0;score.max=100;score.oninput=()=>entry.score=score.valueAsNumber
@@ -99,17 +103,29 @@ $('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObje
 $('reset').onclick=()=>{if(!busy&&confirm('Clear this session? Export first to keep your answers.'))location.reload()}
 $('run').onclick=async()=>{
  if(busy)return
- if($("codex").value)return message("Clear the Codex answer first.")
- if(!confirm('Send the displayed prompt to Codex using the host’s ChatGPT allowance? Check your credit settings first.'))return
- busy=true;$('codex').disabled=$('run').disabled=true;message('Waiting for Codex…')
+ const pending=stage.answers.filter(a=>!a.text.trim()&&enabled.includes('/'+a.provider.toLowerCase()))
+ if(!pending.length)return message('All connected accounts have answered.')
+ if(!confirm('Share the displayed prompt with '+pending.map(a=>a.provider).join(' and ')+' using your signed-in allowances?'))return
+ busy=true;$('run').disabled=true
+ const failed=[]
  try{
-  const res=await fetch('/codex',{method:'POST',headers:{'Content-Type':'text/plain','X-Desk':location.hash.slice(1)},body:stage.prompt})
-  if(!res.ok)throw Error()
-  const data=await res.json()
-  $('codex').value=data.text;Object.assign(stage.answers.find(a=>a.provider==='Codex'),data)
-  message('Codex answered. Review before sharing.')
- }catch{message('Codex unavailable or request failed. No fallback or retry. Check the host before resending.')}
- finally{busy=false;$('codex').disabled=$('run').disabled=false}
+  for(const a of pending)$('answer-'+a.provider).disabled=true
+  for(const a of pending){
+   message('Waiting for '+a.provider+'…')
+   try{
+    const res=await fetch('/'+a.provider.toLowerCase(),{method:'POST',headers:{'Content-Type':'text/plain','X-Desk':location.hash.slice(1)},body:stage.prompt})
+    if(!res.ok)throw Error()
+    const data=await res.json()
+    if(!data.text?.trim())throw Error()
+    $('answer-'+a.provider).value=data.text
+    Object.assign(a,data)
+   }catch{failed.push(a.provider)}
+  }
+  message(failed.length?'Unavailable: '+failed.join(', ')+'. No automatic retry. Check usage before resending.':'Answers collected. Review before sharing.')
+ }finally{
+  for(const a of pending)$('answer-'+a.provider).disabled=false
+  busy=false;$('run').disabled=false
+ }
 }
-if(location.hostname==='127.0.0.1')$('host').textContent='LOCAL HOST / CODEX'
+if(location.hostname==='127.0.0.1')$('host').textContent=enabled.length?'SENTINEL / '+enabled.length+' ROUTES':'MANUAL ONLY'
 </script></html>
